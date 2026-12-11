@@ -1,0 +1,111 @@
+name: Release and publish to MCP Registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: podcast-shelf-mcp-publish
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'fenggit/podcast-shelf-mcp' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      checksum: ${{ steps.release.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Prepare the MCP bundle
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./manifest.json').version")
+          test "$version" = "$(node -p "require('./package.json').version")"
+          test "$version" = "$(node -p "require('./server.template.json').version")"
+          tag="v$version"
+          asset="podcast-shelf-$version.mcpb"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_ASSET=$asset" >> "$GITHUB_ENV"
+          url=$(node -p "require('./server.template.json').packages[0].identifier")
+          if ! curl --fail --silent --location --max-time 30 "$url" --output "$RUNNER_TEMP/$asset"; then
+            source=$(mktemp -d)
+            cp manifest.json package.json package-lock.json server.mjs feeds.mjs README.md "$source/"
+            cd "$source"
+            npm ci --omit=dev --no-audit --no-fund
+            npm exec --yes --package=@anthropic-ai/mcpb@2.1.2 -- mcpb validate manifest.json
+            npm exec --yes --package=@anthropic-ai/mcpb@2.1.2 -- mcpb pack . "$RUNNER_TEMP/$asset" > "$RUNNER_TEMP/mcpb-pack.log"
+          fi
+          unzip -tq "$RUNNER_TEMP/$asset"
+          unzip -p "$RUNNER_TEMP/$asset" manifest.json | node -e \
+            "const m=JSON.parse(require('fs').readFileSync(0));if(m.name!=='podcast-shelf'||m.version!==process.argv[1])process.exit(1)" "$version"
+      - name: Publish the package on GitHub Releases
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$RELEASE_ASSET" --dir "$RUNNER_TEMP" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/$RELEASE_ASSET" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Podcast Shelf Reading Companion $RELEASE_TAG" \
+              --notes "A read-only MCP companion for [Podcast Shelf](https://podcastshelf.com/en). Search recent episodes using its two public RSS feeds and open the English or Chinese reading edition."
+          fi
+          checksum=$(sha256sum "$RUNNER_TEMP/$RELEASE_ASSET" | cut -d ' ' -f1)
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+  registry:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the public bundle and prepare the Registry entry
+        env:
+          BUNDLE_SHA256: ${{ needs.release.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const entry = JSON.parse(fs.readFileSync("server.template.json", "utf8"));
+          const checksum = process.env.BUNDLE_SHA256;
+          if (!/^[a-f0-9]{64}$/.test(checksum)) throw new Error("Missing bundle checksum.");
+          if (entry.name !== "io.github.fenggit/podcast-shelf") throw new Error("Unexpected registry namespace.");
+          entry.packages[0].fileSha256 = checksum;
+          fs.writeFileSync("server.json", JSON.stringify(entry, null, 2) + "\n");
+          NODE
+          url=$(node -p "require('./server.json').packages[0].identifier")
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 "$url" --output "$RUNNER_TEMP/public.mcpb"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$RUNNER_TEMP/public.mcpb" | sha256sum --check
+      - name: Download the pinned official publisher
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/mcp-publisher_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.24/mcp-publisher_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' 6755b59d59dd0504b130b5d77bbbd7f21ba00f403d6cad035d478b64548a5bad "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" mcp-publisher
+      - name: Submit to the official MCP Registry
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" validate
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
