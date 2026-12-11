@@ -1,0 +1,21 @@
+{
+  "name": "podcast-shelf-mcp",
+  "version": "0.1.0",
+  "description": "Find bilingual podcast reading links from the public Podcast Shelf feeds.",
+  "type": "module",
+  "bin": "server.mjs",
+  "homepage": "https://podcastshelf.com/en",
+  "mcpName": "io.github.fenggit/podcast-shelf",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": ["server.mjs", "feeds.mjs"],
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "rss-parser": "3.13.0",
+    "zod": "4.6.7"
+  }
+}
