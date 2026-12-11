@@ -1,0 +1,29 @@
+{
+  "manifest_version": "0.3",
+  "name": "podcast-shelf",
+  "version": "0.1.0",
+  "display_name": "Podcast Shelf Reading Companion",
+  "description": "Find recent podcast episodes with English and Simplified Chinese reading links.",
+  "author": {
+    "name": "Podcast Shelf",
+    "url": "https://podcastshelf.com/en/about"
+  },
+  "homepage": "https://podcastshelf.com/en",
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"]
+    }
+  },
+  "tools": [
+    {
+      "name": "search_podcast_episodes",
+      "description": "Search the public Podcast Shelf feeds and return English and Chinese reading links."
+    }
+  ],
+  "compatibility": {
+    "runtimes": { "node": ">=22.0.0" }
+  }
+}
