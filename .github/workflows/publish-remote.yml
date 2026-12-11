@@ -1,0 +1,71 @@
+name: Publish the remote MCP endpoint
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+concurrency:
+  group: podcast-shelf-mcp-publish
+  cancel-in-progress: false
+
+jobs:
+  registry:
+    if: github.repository == 'fenggit/podcast-shelf-mcp' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Check the live endpoint and prepare Registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const remoteUrl = 'https://podcast-shelf-mcp.podcast-shelf-mcp-free.workers.dev/mcp';
+          const registry = 'https://registry.modelcontextprotocol.io/v0.1/servers/io.github.fenggit%2Fpodcast-shelf/versions/';
+          const website = 'https://podcastshelf.com/en';
+
+          async function rpc(id, method, params) {
+            const response = await fetch(remoteUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25' },
+              body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok) throw new Error(`${method}: ${response.status}`);
+            const message = await response.json();
+            if (!message.result || message.error) throw new Error(`${method} did not return a result`);
+            return message.result;
+          }
+
+          async function main() {
+            const handshake = await rpc(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'registry-release-check', version: '1.0.0' } });
+            if (handshake.serverInfo?.version !== '0.1.1' || handshake.serverInfo?.websiteUrl !== website) throw new Error('Unexpected endpoint metadata');
+            const tools = await rpc(2, 'tools/list');
+            if (!tools.tools?.some(tool => tool.name === 'search_podcast_episodes')) throw new Error('Search tool is missing');
+            const previous = await fetch(registry + '0.1.0', { signal: AbortSignal.timeout(15000) });
+            if (!previous.ok) throw new Error(`Earlier Registry record: ${previous.status}`);
+            const { server } = await previous.json();
+            if (server.name !== 'io.github.fenggit/podcast-shelf' || server.websiteUrl !== website || server.packages?.[0]?.fileSha256 !== 'dc1ad44097341cee4e0e1c43daa51acb9ad93691773d7ecc37bcd62c558dfbff') throw new Error('Unexpected earlier Registry metadata');
+            server.version = '0.1.1';
+            server.remotes = [{ type: 'streamable-http', url: remoteUrl }];
+            fs.writeFileSync('server.json', JSON.stringify(server, null, 2) + '\n');
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
+      - name: Publish through the official Registry CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.24/mcp-publisher_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' 6755b59d59dd0504b130b5d77bbbd7f21ba00f403d6cad035d478b64548a5bad "$archive" | sha256sum --check
+          tar -xzf "$archive" mcp-publisher
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
